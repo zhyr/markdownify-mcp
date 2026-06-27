@@ -1,5 +1,4 @@
 LICENSE
-README.md
 pyproject.toml
 src/ocr.egg-info/PKG-INFO
 src/ocr.egg-info/SOURCES.txt
