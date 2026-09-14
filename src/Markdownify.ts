@@ -68,6 +68,7 @@ export class Markdownify {
     filePath: string,
     projectRoot: string,
     uvPath: string,
+    timeoutMs: number = 8000,
   ): Promise<string> {
     const venvPath = path.join(projectRoot, ".venv");
     const markitdownPath = path.join(
@@ -82,7 +83,7 @@ export class Markdownify {
 
     const { stdout, stderr } = await execAsync(
       `${uvPath} run ${markitdownPath} "${filePath}"`,
-      { timeout: 8000 } // 8秒超时
+      { timeout: timeoutMs }
     );
 
     if (stderr) {
@@ -122,19 +123,32 @@ export class Markdownify {
     url,
     projectRoot = path.resolve(__dirname, ".."),
     uvPath = "~/.local/bin/uv",
+    timeoutMs,
   }: {
     filePath?: string;
     url?: string;
     projectRoot?: string;
     uvPath?: string;
+    /** markitdown 超时（毫秒）；音视频默认更长 */
+    timeoutMs?: number;
   }): Promise<MarkdownResult> {
-    console.log(`[Markdownify] toMarkdown called with:`, { filePath, url });
+    console.log(`[Markdownify] toMarkdown called with:`, { filePath, url, timeoutMs });
     try {
       let inputPath: string;
       let isTemporary = false;
 
       if (url) {
-        // 对于所有网站，优先使用通用Puppeteer方法（智能内容提取）
+        // P0：媒体 URL 必须先于通用 Puppeteer，避免页面壳文本冒充转写
+        if (this.isYouTubeUrl(url)) {
+          console.log(`[Markdownify] YouTube URL 短路 → youtubeToMarkdown: ${url}`);
+          return await this.youtubeToMarkdown(url);
+        }
+        if (this.isPodcastUrl(url)) {
+          console.log(`[Markdownify] Podcast URL → podcastToMarkdown: ${url}`);
+          return await this.podcastToMarkdown(url);
+        }
+
+        // 对于普通网站，优先使用通用Puppeteer方法（智能内容提取）
         try {
           console.log(`[Markdownify] 优先级1: 尝试使用通用Puppeteer方法（智能内容提取）`);
           const generalContent = await this.fetchWebpageWithPuppeteer(url);
@@ -276,12 +290,6 @@ export class Markdownify {
             console.error("puppeteer 抓取分享页面失败，降级为 markitdown:", e);
           }
         }
-        if (this.isYouTubeUrl(url)) {
-          return await this.youtubeToMarkdown(url);
-        }
-        if (this.isPodcastUrl(url)) {
-          return await this.podcastToMarkdown(url);
-        }
       let response;
       try {
         response = await fetch(url, {
@@ -330,10 +338,18 @@ export class Markdownify {
       // 只有在没有URL（即处理文件）或者所有URL处理方法都失败时才使用markitdown
       if (!url) {
         try {
-          text = await this._markitdown(inputPath, projectRoot, uvPath);
+          const isMedia = /\.(mp3|wav|m4a|flac|ogg|aac|wma|mp4|webm|mov|avi|mkv|m4v)$/i.test(inputPath);
+          const effectiveTimeout = timeoutMs ?? (isMedia ? 120_000 : 8_000);
+          text = await this._markitdown(inputPath, projectRoot, uvPath, effectiveTimeout);
           console.log(`[Markdownify] markitdown处理完成，结果长度: ${text.length}`);
         } catch (markitdownError) {
           console.error(`[Markdownify] markitdown处理失败: ${markitdownError}`);
+          // 二进制/媒体文件不要按 HTML 读；直接抛出供调用方处理
+          if (/\.(pdf|png|jpe?g|gif|webp|docx?|xlsx?|pptx?|mp3|wav|m4a|flac|ogg|mp4|webm|mov|avi|mkv)$/i.test(inputPath)) {
+            throw markitdownError instanceof Error
+              ? markitdownError
+              : new Error(String(markitdownError));
+          }
           // 使用简单的HTML到文本转换作为fallback
           const htmlContent = fs.readFileSync(inputPath, 'utf-8');
           text = this.simpleHtmlToText(htmlContent);
@@ -404,17 +420,17 @@ export class Markdownify {
   }
 
   static async bingSearchToMarkdown(query: string): Promise<MarkdownResult> {
-    // 这里应集成真实的 Bing 搜索转 Markdown 逻辑，暂返回模拟内容
-    const text = `# Bing 搜索结果\n\n查询: ${query}\n\n- 示例结果 1\n- 示例结果 2`;
-    const path = await this.saveToTempFile(text);
-    return { path, text };
+    // 诚实失败：不返回假搜索结果
+    throw new Error(
+      `bing-search-to-markdown 未实现真搜索（query=${query}）。请改用 webpage-to-markdown 打开具体结果页。`,
+    );
   }
 
   static async socialToMarkdown(url: string, platform: string, options?: any): Promise<MarkdownResult> {
-    // 这里应集成真实的社交媒体转 Markdown 逻辑，暂返回模拟内容
-    const text = `# 社交媒体内容\n\n平台: ${platform}\nURL: ${url}\n\n- 示例内容 1\n- 示例内容 2`;
-    const path = await this.saveToTempFile(text);
-    return { path, text };
+    // 诚实失败：不返回社交媒体假内容
+    throw new Error(
+      `social-to-markdown 未实现真抓取（platform=${platform}）。请改用 webpage-to-markdown 或公开页面 URL。`,
+    );
   }
 
   static isYouTubeUrl(url: string): boolean {
@@ -443,18 +459,116 @@ export class Markdownify {
     }
   }
 
+  /** 解析 yt-dlp 输出的 VTT/SRT 为纯文本（去时间码） */
+  static subtitleFileToPlainText(raw: string): string {
+    const lines = String(raw || '').split(/\r?\n/);
+    const out: string[] = [];
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t) continue;
+      if (/^WEBVTT/i.test(t)) continue;
+      if (/^NOTE\b/i.test(t)) continue;
+      if (/^\d+$/.test(t)) continue;
+      if (/-->/.test(t)) continue;
+      if (/^Kind:|^Language:/i.test(t)) continue;
+      // 去掉常见 VTT 标签
+      const cleaned = t.replace(/<\/?[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
+      if (!cleaned) continue;
+      if (out.length && out[out.length - 1] === cleaned) continue;
+      out.push(cleaned);
+    }
+    return out.join('\n').trim();
+  }
+
+  private static resolveYtDlpBin(): string {
+    const candidates = [
+      path.join(process.cwd(), '.venv', 'bin', 'yt-dlp'),
+      path.join(__dirname, '..', '.venv', 'bin', 'yt-dlp'),
+      'yt-dlp',
+    ];
+    for (const c of candidates) {
+      if (c === 'yt-dlp') return c;
+      try {
+        if (fs.existsSync(c)) return c;
+      } catch {
+        /* ignore */
+      }
+    }
+    return 'yt-dlp';
+  }
+
+  /**
+   * YouTube → Markdown 真管线（容器内 yt-dlp 拉字幕，禁止 mock 占位文稿）
+   */
   static async youtubeToMarkdown(url: string): Promise<MarkdownResult> {
-    // ... mock 实现 ...
-    const text = `# YouTube视频: ${url}\n\n...`;
-    const path = await this.saveToTempFile(text);
-    return { path, text };
+    if (!this.isYouTubeUrl(url)) {
+      throw new Error('非 YouTube URL，请使用 webpage-to-markdown');
+    }
+
+    const ytdlp = this.resolveYtDlpBin();
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'yt-md-'));
+    try {
+      const outBase = path.join(tmpDir, 'subs');
+      const ytdlpCmd =
+        `"${ytdlp}" --skip-download --write-auto-sub --write-sub ` +
+        `--sub-langs "zh-Hans,zh-Hant,zh.*,en.*,en" --convert-subs vtt ` +
+        `-o "${outBase}.%(ext)s" --no-playlist "${url}"`;
+
+      console.log(`[Markdownify] youtubeToMarkdown via yt-dlp: ${ytdlp}`);
+      try {
+        await execAsync(ytdlpCmd, { timeout: 120_000, maxBuffer: 20 * 1024 * 1024 });
+      } catch (firstErr) {
+        // 部分环境无 ffmpeg/convert-subs：退回原始字幕文件
+        const fallback =
+          `"${ytdlp}" --skip-download --write-auto-sub --write-sub ` +
+          `--sub-langs "all" -o "${outBase}.%(ext)s" --no-playlist "${url}"`;
+        console.warn(`[Markdownify] yt-dlp convert-subs 失败，尝试原生子幕:`, firstErr);
+        await execAsync(fallback, { timeout: 120_000, maxBuffer: 20 * 1024 * 1024 });
+      }
+
+      let title = 'YouTube Video';
+      try {
+        const { stdout } = await execAsync(
+          `"${ytdlp}" --print "%(title)s" --skip-download --no-playlist "${url}"`,
+          { timeout: 60_000, maxBuffer: 2 * 1024 * 1024 },
+        );
+        title = String(stdout || '').trim() || title;
+      } catch {
+        /* title optional */
+      }
+
+      const files = await fs.promises.readdir(tmpDir);
+      const subFile = files.find((f) => /\.(vtt|srt|ttml|srv3|json3)$/i.test(f));
+      if (!subFile) {
+        throw new Error('YouTube 未获取到字幕（无自动/人工字幕或 yt-dlp 失败）');
+      }
+      const raw = await fs.promises.readFile(path.join(tmpDir, subFile), 'utf8');
+      const transcript = this.subtitleFileToPlainText(raw);
+      if (!transcript || transcript.length < 40) {
+        throw new Error('YouTube 字幕内容过短或为空，禁止返回占位文稿');
+      }
+
+      const text =
+        `# ${title}\n\n` +
+        `Source: ${url}\n\n` +
+        `## Transcript\n\n` +
+        `${transcript}\n`;
+      const mdPath = await this.saveToTempFile(text, 'md');
+      return { path: mdPath, text };
+    } finally {
+      try {
+        await fs.promises.rm(tmpDir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   static async podcastToMarkdown(url: string): Promise<MarkdownResult> {
-    // ... mock 实现 ...
-    const text = `# Podcast节目: ${url}\n\n...`;
-    const path = await this.saveToTempFile(text);
-    return { path, text };
+    // 诚实失败：不再返回 mock Podcast 文稿
+    throw new Error(
+      `Podcast 转写尚未实现真 ASR 管线（url=${url}）。请上传音频走 audio-to-markdown，或提供带字幕的公开页面。`,
+    );
   }
 
 

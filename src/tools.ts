@@ -93,6 +93,22 @@ export const AudioToMarkdownTool = ToolSchema.parse({
   },
 });
 
+export const VideoToMarkdownTool = ToolSchema.parse({
+  name: "video-to-markdown",
+  description:
+    "Convert a local video file to markdown (extract text/transcript when possible)",
+  inputSchema: {
+    type: "object",
+    properties: {
+      filepath: {
+        type: "string",
+        description: "Absolute path of the video file to convert",
+      },
+    },
+    required: ["filepath"],
+  },
+});
+
 export const DocxToMarkdownTool = ToolSchema.parse({
   name: "docx-to-markdown",
   description: "Convert a DOCX file to markdown",

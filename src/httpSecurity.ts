@@ -3,6 +3,7 @@
  * 与 stdio MCP（server.ts）及 backend urlSafety 对齐。
  */
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as dns from 'dns/promises';
 import * as net from 'net';
@@ -112,9 +113,13 @@ function defaultAllowedRoots(): string[] {
     .filter(Boolean);
   const defaults = [
     '/app/frontend/public/uploads',
+    path.resolve(process.cwd(), '../frontend/public/uploads'),
     path.resolve(process.cwd(), '../shared/uploads'),
     path.resolve(process.cwd(), 'uploads'),
+    path.resolve(process.cwd(), 'tmp'),
     '/tmp',
+    // macOS / 各平台临时目录（multer / os.tmpdir）
+    os.tmpdir(),
   ];
   return [...fromEnv, ...defaults].map((p) => path.resolve(p));
 }

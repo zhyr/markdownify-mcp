@@ -1,9 +1,11 @@
-# 国内默认走 DaoCloud 公共镜像加速（https://github.com/DaoCloud/public-image-mirror）
-# 海外/已配 registry-mirrors 时可覆盖：
-#   --build-arg NODE_BUILD_IMAGE=node:18-bullseye \
-#   --build-arg NODE_RUNTIME_IMAGE=node:18-bullseye-slim
-ARG NODE_BUILD_IMAGE=m.daocloud.io/docker.io/library/node:18-bullseye
-ARG NODE_RUNTIME_IMAGE=m.daocloud.io/docker.io/library/node:18-bullseye-slim
+# 默认 bookworm：bullseye-security 在 CDN 上常出现包版本 404（见构建日志 Failed to fetch ... 404）。
+# 国内若需镜像可覆盖，例如：
+#   --build-arg NODE_BUILD_IMAGE=m.daocloud.io/docker.io/library/node:20-bookworm \
+#   --build-arg NODE_RUNTIME_IMAGE=m.daocloud.io/docker.io/library/node:20-bookworm-slim \
+#   --build-arg APT_MIRROR=mirrors.aliyun.com
+ARG NODE_BUILD_IMAGE=node:20-bookworm
+ARG NODE_RUNTIME_IMAGE=node:20-bookworm-slim
+ARG APT_MIRROR=
 
 # ---------- build stage ----------
 FROM ${NODE_BUILD_IMAGE} AS build
@@ -21,21 +23,39 @@ RUN npm install --no-audit --no-fund \
 # ---------- runtime ----------
 # 多阶段：FROM 前需再次声明 ARG，才能吃到 --build-arg
 ARG NODE_RUNTIME_IMAGE
+ARG APT_MIRROR
 FROM ${NODE_RUNTIME_IMAGE} AS runtime
 
+ARG APT_MIRROR
 ENV DEBIAN_FRONTEND=noninteractive
 
+# 可选换源；勿用 --fix-missing；循环失败必须 exit；每次重试清空 lists 再 update
 RUN set -eux; \
+  if [ -n "${APT_MIRROR}" ]; then \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    if [ -f /etc/apt/sources.list ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list; \
+    fi; \
+  fi; \
+  ok=0; \
   for attempt in 1 2 3 4 5; do \
-    apt-get update && \
-    apt-get install -y --no-install-recommends --fix-missing \
-      python3 python3-venv python3-pip \
-      tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra \
-      ffmpeg curl wget chromium \
-    && break; \
+    rm -rf /var/lib/apt/lists/*; \
+    if apt-get update \
+      && apt-get install -y --no-install-recommends \
+        python3 python3-venv python3-pip \
+        tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra \
+        ffmpeg curl wget chromium ca-certificates; then \
+      ok=1; \
+      break; \
+    fi; \
     echo "apt install failed (attempt ${attempt}), retrying..."; \
     sleep $((attempt * 5)); \
   done; \
+  test "$ok" = "1"; \
+  command -v python3; \
+  python3 --version; \
   apt-get clean && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

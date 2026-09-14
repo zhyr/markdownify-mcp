@@ -21,7 +21,7 @@ export function createServer() {
   const server = new Server(
     {
       name: "mcp-markdownify-server",
-      version: "1.3.0",
+      version: "1.3.2",
     },
     {
       capabilities: {
@@ -73,6 +73,7 @@ export function createServer() {
           case tools.PDFToMarkdownTool.name:
           case tools.ImageToMarkdownTool.name:
           case tools.AudioToMarkdownTool.name:
+          case tools.VideoToMarkdownTool.name:
           case tools.DocxToMarkdownTool.name:
           case tools.XlsxToMarkdownTool.name:
           case tools.PptxToMarkdownTool.name:
@@ -83,6 +84,11 @@ export function createServer() {
               filePath: validatedArgs.filepath,
               projectRoot: validatedArgs.projectRoot,
               uvPath: validatedArgs.uvPath || process.env.UV_PATH,
+              timeoutMs:
+                name === tools.AudioToMarkdownTool.name ||
+                name === tools.VideoToMarkdownTool.name
+                  ? 120_000
+                  : undefined,
             });
             break;
 
