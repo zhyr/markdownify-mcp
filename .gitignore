@@ -2,3 +2,6 @@ node_modules
 dist
 .venv
 *.pdf
+*.tar
+*.tar.gz
+*.tgz
